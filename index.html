@@ -404,6 +404,7 @@ async function openHike(h){
       const img=(r.attachments||[]).find(a => a.type==='image' && /^https?:/.test(a.thumbnail||a.url||''));
       if (img) item.photo=img.thumbnail||img.url;
     }
+    if (norm(item.text).replace(/\W/g,'')===norm(h.name).replace(/\W/g,'')) item.text='';
     item.chains=chain(linesOf(geom).filter(l => l.length>1));
     if (current!==item) return;
     if (!item.chains.length){ item.loading=false; return renderDetail(); }
