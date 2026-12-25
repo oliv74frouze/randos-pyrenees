@@ -403,7 +403,7 @@ function toText(v){
 async function elevIGN(pts){
   const chunks=[]; for (let i=0;i<pts.length;i+=100) chunks.push(pts.slice(i,i+100));
   const res=await Promise.all(chunks.map(async c => {
-    const u=`https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json?lon=${encodeURIComponent(c.map(p => p.lon.toFixed(6)).join('|'))}&lat=${encodeURIComponent(c.map(p => p.lat.toFixed(6)).join('|'))}&resource=ign_rgealti_world&zonly=true`;
+    const u=`https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json?lon=${encodeURIComponent(c.map(p => p.lon.toFixed(6)).join('|'))}&lat=${encodeURIComponent(c.map(p => p.lat.toFixed(6)).join('|'))}&resource=ign_rge_alti_wld&zonly=true`;
     return (await fetchJson(u)).elevations.map(e => typeof e==='number'?e:e.z);
   }));
   const z=res.flat(); if (z.length!==pts.length || z.some(v => v==null||v<-1000)) throw new Error('IGN sans données'); return z;
