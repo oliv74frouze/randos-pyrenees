@@ -71,6 +71,13 @@ dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
 .note{font-size:13px;color:var(--mute);margin-top:18px}
 .empty{color:var(--mute);padding:12px 0}
 .dot{width:12px;height:12px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-1px}
+.mine{border:1px dashed var(--line);border-radius:12px;padding:12px 14px;margin:14px 0 4px}
+.mine b{display:block;margin-bottom:2px}.mine p{margin:2px 0 8px;font-size:14px;color:var(--mute)}
+.mine .btn{margin:0}
+.mine-tag{display:inline-block;background:#6d3fd4;color:#fff;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;margin-right:6px}
+.btn.ghost{background:none;color:var(--acc);border:1px solid var(--acc)}
+#drop{position:absolute;inset:0;z-index:1500;background:#6d3fd4cc;color:#fff;display:none;place-items:center;font-size:22px;font-weight:800;pointer-events:none}
+#drop.on{display:grid}
 .toggle{display:flex;gap:10px;align-items:center;font-size:15px;margin:14px 0 4px;cursor:pointer}
 .toggle input{width:20px;height:20px}
 .leaflet-container{font:inherit}
@@ -127,7 +134,8 @@ dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
   </div>
 </header>
 <main>
-  <div class="mapwrap"><div id="map"></div><div id="status"></div></div>
+  <div class="mapwrap"><div id="map"></div><div id="status"></div><div id="drop">Déposez vos fichiers GPX</div></div>
+  <input type="file" id="gpxfile" accept=".gpx,application/gpx+xml,application/octet-stream,text/xml" multiple hidden>
   <aside id="panel" aria-live="polite"></aside>
 </main>
 <div id="sheetwrap" aria-modal="true" role="dialog" aria-label="Fiche pour le groupe">
@@ -215,18 +223,92 @@ let hikes=[], cat='Pédestre', diffSel=0, filter='', view='list', current=null, 
 const srcState={'64':'…','65':'…'};
 async function loadAll(){
   setStatus('Chargement des randonnées…');
+  await Promise.all([loadMine(),loadShared()]); drawStarts();
   const res=await Promise.allSettled([load64(),load65()]);
   ['64','65'].forEach((s,i) => { if (res[i].status==='fulfilled'){ hikes.push(...res[i].value.filter(h => h.start)); srcState[s]=res[i].value.length; } else { console.error(res[i].reason); srcState[s]='indisponible'; } });
   setStatus(res.every(r => r.status==='rejected')?'Impossible de charger les randonnées pour le moment':'');
   drawStarts(); renderList();
 }
-const keep = h => (!cat || h.cat===cat) && (!diffSel || h.diff===diffSel) && (!filter || norm(`${h.name} ${h.departure}`).includes(filter));
+const isMine = h => h.src==='mine' || h.src==='shared';
+const keep = h => (isMine(h) || ((!cat || h.cat===cat) && (!diffSel || h.diff===diffSel))) && (!filter || norm(`${h.name} ${h.departure}`).includes(filter));
 function drawStarts(){
   startsLayer.clearLayers();
-  for (const h of hikes) if (keep(h))
-    L.circleMarker(h.start,{radius:7,color:'#fff',weight:2,fillColor:(DIFF[h.diff]||[0,'#5d6a73'])[1],fillOpacity:1,bubblingMouseEvents:false})
+  for (const h of hikes) if (keep(h)){
+    if (isMine(h)) L.marker(h.start,{icon:MINE_ICON,zIndexOffset:500,bubblingMouseEvents:false}).bindTooltip(esc(h.name)).on('click',() => openHike(h)).addTo(startsLayer);
+    else L.circleMarker(h.start,{radius:7,color:'#fff',weight:2,fillColor:(DIFF[h.diff]||[0,'#5d6a73'])[1],fillOpacity:1,bubblingMouseEvents:false})
       .bindTooltip(esc(h.name)).on('click',() => openHike(h)).addTo(startsLayer);
+  }
 }
+
+/* ---------- Mes GPX (importés sur cet appareil) et GPX partagés (dossier gpx/ du dépôt) ---------- */
+const MINE_ICON=L.divIcon({className:'',iconSize:[22,22],iconAnchor:[11,11],html:'<svg width="22" height="22" viewBox="0 0 22 22"><path d="M11 1.5l2.8 6 6.5.7-4.9 4.4 1.4 6.4L11 15.7l-5.8 3.3 1.4-6.4L1.7 8.2l6.5-.7z" fill="#6d3fd4" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>'});
+const REPO='oliv74frouze/randos-pyrenees';
+function parseGpx(text){
+  const x=new DOMParser().parseFromString(text,'application/xml');
+  if (x.getElementsByTagName('parsererror').length) throw new Error("Ce fichier n'est pas un GPX lisible.");
+  const kids=(el,tag) => [...el.getElementsByTagNameNS('*',tag)];
+  const txt=(el,tag) => { const n=el&&kids(el,tag)[0]; return n?n.textContent.trim():''; };
+  const pt=p => { const e=txt(p,'ele'); return [+p.getAttribute('lat'),+p.getAttribute('lon'),e!==''&&isFinite(+e)?+e:null]; };
+  let segs=kids(x,'trkseg').map(sg => kids(sg,'trkpt').map(pt));
+  if (!segs.some(sg => sg.length>1)) segs=kids(x,'rte').map(r => kids(r,'rtept').map(pt));
+  segs=segs.map(sg => sg.filter(p => isFinite(p[0])&&isFinite(p[1]))).filter(sg => sg.length>1);
+  if (!segs.length) throw new Error('Aucun tracé trouvé dans ce GPX.');
+  const trk=kids(x,'trk')[0]||kids(x,'rte')[0], meta=kids(x,'metadata')[0];
+  const name=(trk&&[...trk.children].find(c => c.localName==='name')?.textContent.trim())||txt(meta,'name')||'';
+  const desc=(trk&&[...trk.children].find(c => c.localName==='desc')?.textContent.trim())||txt(meta,'desc')||'';
+  return {name,desc,chains:chain(segs)};
+}
+function mineHike(rec,src){
+  const g=parseGpx(rec.raw), name=rec.name||g.name||rec.file.replace(/\.gpx$/i,'');
+  return {key:(src==='mine'?'mine-':'shared-')+rec.id, src, id:rec.id, name, cat:'Mes GPX', diff:null, diffLabel:'', lenM:measure(g.chains).total,
+    asc:null, desc:null, durH:null, routeTxt:'', departure:src==='mine'?'Mes GPX':'GPX partagé', arrival:'', start:g.chains[0][0], chains:g.chains,
+    text:g.desc, raw:rec.raw, file:rec.file, gpx:rec.url||null};
+}
+const db={ open(){ return this.p||(this.p=new Promise((ok,ko) => { const r=indexedDB.open('randos-pyrenees',1); r.onupgradeneeded=() => r.result.createObjectStore('gpx',{keyPath:'id'}); r.onsuccess=() => ok(r.result); r.onerror=() => ko(r.error); })); },
+  async tx(mode,fn){ const d=await this.open(); return new Promise((ok,ko) => { const t=d.transaction('gpx',mode), st=t.objectStore('gpx'), r=fn(st); t.oncomplete=() => ok(r&&r.result); t.onerror=() => ko(t.error); }); },
+  all(){ return this.tx('readonly',st => st.getAll()); }, put(v){ return this.tx('readwrite',st => st.put(v)); }, del(id){ return this.tx('readwrite',st => st.delete(id)); } };
+async function loadMine(){
+  try{ for (const rec of await db.all()){ try{ hikes.push(mineHike(rec,'mine')); }catch(e){ console.warn(rec.file,e); } } }
+  catch(e){ console.warn('IndexedDB indisponible',e); }
+}
+async function loadShared(){
+  try{
+    const r=await fetch(`https://api.github.com/repos/${REPO}/contents/gpx`); if (!r.ok) return;
+    const files=(await r.json()).filter(f => /\.gpx$/i.test(f.name));
+    await Promise.all(files.map(async f => {
+      try{ const raw=await (await fetch(f.download_url)).text(); hikes.push(mineHike({id:f.sha,file:f.name,raw,url:`https://${REPO.split('/')[0]}.github.io/${REPO.split('/')[1]}/gpx/${encodeURIComponent(f.name)}`},'shared')); }
+      catch(e){ console.warn(f.name,e); }
+    }));
+  }catch(e){ console.warn('GPX partagés indisponibles',e); }
+}
+async function importFiles(files){
+  const list=[...files].filter(f => /\.gpx$/i.test(f.name) || /gpx|xml/.test(f.type));
+  if (!list.length){ setStatus('Choisissez un fichier .gpx'); setTimeout(() => setStatus(''),3000); return; }
+  let ok=0, last=null; const errs=[];
+  for (const f of list){
+    try{
+      const raw=await f.text(), rec={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),file:f.name,raw,added:Date.now()};
+      const h=mineHike(rec,'mine');
+      try{ await db.put(rec); }catch(e){ console.warn(e); h.unsaved=true; }
+      hikes.push(h); ok++; last=h;
+    }catch(e){ errs.push(`${f.name} : ${e.message}`); }
+  }
+  drawStarts();
+  setStatus(ok?`${ok} GPX ajouté${ok>1?'s':''}${errs.length?` · ${errs.length} refusé${errs.length>1?'s':''}`:''}`:errs[0]||'Import impossible');
+  setTimeout(() => setStatus(''),4000);
+  if (ok===1) openHike(last);
+  else if (ok>1){ map.fitBounds(L.latLngBounds(hikes.filter(h => h.src==='mine').slice(-ok).map(h => h.start)),{padding:[40,40],maxZoom:13}); renderList(); }
+}
+async function removeMine(h){
+  try{ await db.del(h.id); }catch(e){ console.warn(e); }
+  hikes=hikes.filter(x => x!==h); view='list'; current=null; hl.clearLayers(); drawStarts(); renderList();
+}
+$('gpxfile').addEventListener('change', e => { importFiles(e.target.files); e.target.value=''; });
+{ const wrap=document.querySelector('.mapwrap'), drop=$('drop'); let n=0;
+  wrap.addEventListener('dragenter', e => { if ([...e.dataTransfer.types].includes('Files')){ n++; drop.classList.add('on'); } });
+  wrap.addEventListener('dragleave', () => { if (--n<=0){ n=0; drop.classList.remove('on'); } });
+  wrap.addEventListener('dragover', e => e.preventDefault());
+  wrap.addEventListener('drop', e => { e.preventDefault(); n=0; drop.classList.remove('on'); importFiles(e.dataTransfer.files); }); }
 
 /* ---------- Sentiers OSM (option) ---------- */
 const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
@@ -378,6 +460,13 @@ function show(item){
     .catch(e => { console.error(e); if (current===item){ item.loading=false; item.error='Altitudes indisponibles pour le moment.'; renderDetail(); } });
 }
 async function openHike(h){
+  if (isMine(h)){
+    const item={kind:'mine',h,name:h.name,sub:h.src==='mine'?'Mon GPX (sur cet appareil)':'GPX partagé',chains:h.chains,start:h.start,text:h.text,
+      gpx:h.gpx,raw:h.raw,file:h.file,
+      links:[['Itinéraire jusqu\'au départ',`https://www.google.com/maps/dir/?api=1&destination=${h.start[0]},${h.start[1]}`]],
+      info:[['Fichier',h.file]],credit:h.src==='mine'?'Tracé importé par vous. Altitudes et pentes calculées à partir du fichier ou de l\'IGN.':'Tracé partagé dans le dossier gpx/ du site.',loading:true};
+    return show(item);
+  }
   const links=[];
   if (/^https?:\/\//.test(h.pdf||'')) links.push(['Topo PDF officiel',h.pdf]);
   if (/^https?:\/\//.test(h.page||'')) links.push(['Fiche Nature64',h.page]);
@@ -499,19 +588,21 @@ function figures(c){
 function renderList(){
   if (view!=='list') return;
   const b=map.getBounds();
-  const rs=hikes.filter(h => keep(h) && b.contains(h.start)).sort((a,c) => a.name.localeCompare(c.name,'fr'));
+  const rs=hikes.filter(h => keep(h) && b.contains(h.start)).sort((a,c) => (isMine(c)-isMine(a)) || a.name.localeCompare(c.name,'fr'));
   const total=hikes.filter(keep).length;
   panel.innerHTML=`<h2>Randonnées</h2>
     <p class="tag" style="margin:0">${hikes.length?`${total.toLocaleString('fr-FR')} itinéraires · Pyrénées-Atlantiques (${srcState['64']}) et Hautes-Pyrénées (${srcState['65']})`:'Chargement…'}</p>
     <div class="chips">${CATS.map(x => `<button class="chip" data-cat="${esc(x)}" aria-pressed="${cat===x}">${esc(x)}</button>`).join('')}<button class="chip" data-cat="" aria-pressed="${!cat}">Toutes</button></div>
     <div class="chips">${Object.entries(DIFF).map(([k,[l,c]]) => `<button class="chip" data-df="${k}" aria-pressed="${diffSel===+k}"><i class="dot" style="background:${c}"></i>${l}</button>`).join('')}</div>
     <input id="flt" type="search" placeholder="Filtrer par nom ou commune (ex. Ossau, Asson)" value="${esc(filter)}" aria-label="Filtrer les randonnées">
-    ${rs.length?`<h3>${rs.length} départ${rs.length>1?'s':''} dans la zone affichée</h3><ul class="list">${rs.slice(0,250).map(h => `<li><button data-key="${esc(h.key)}"><b>${esc(h.name)}</b><small class="n">${h.lenM?km(h.lenM):''}</small><small>${esc([h.departure,h.diffLabel].filter(Boolean).join(' · '))}</small><small class="n">${h.asc!=null?'+'+Math.round(h.asc)+' m':''}</small></button></li>`).join('')}</ul>`
+    ${rs.length?`<h3>${rs.length} départ${rs.length>1?'s':''} dans la zone affichée</h3><ul class="list">${rs.slice(0,250).map(h => `<li><button data-key="${esc(h.key)}"><b>${isMine(h)?'<span class="mine-tag">GPX</span>':''}${esc(h.name)}</b><small class="n">${h.lenM?km(h.lenM):''}</small><small>${esc([h.departure,h.diffLabel].filter(Boolean).join(' · '))}</small><small class="n">${h.asc!=null?'+'+Math.round(h.asc)+' m':''}</small></button></li>`).join('')}</ul>`
       :hikes.length?'<p class="empty">Aucun départ dans cette zone avec ces filtres. Dézoomez ou déplacez la carte.</p>':''}
+    <div class="mine"><b>Mes GPX</b><p>${(() => { const m=hikes.filter(h => h.src==='mine').length, sh=hikes.filter(h => h.src==='shared').length; return [m?`${m} importé${m>1?'s':''} sur cet appareil`:'Ajoutez vos propres traces',sh?`${sh} partagé${sh>1?'s':''}`:''].filter(Boolean).join(' · '); })()} — elles apparaissent avec une étoile violette.</p><button class="btn" id="imp">Importer un ou plusieurs GPX</button></div>
     <label class="toggle"><input type="checkbox" id="osm" ${withOsm?'checked':''}> Afficher aussi les sentiers balisés OpenStreetMap</label>
     <p class="note">Sources : Département des Pyrénées-Atlantiques (Nature64, Licence Ouverte) et Geotrek des Hautes-Pyrénées. Fond : IGN Géoplateforme. Vérifiez toujours l'état du sentier et la météo avant de partir.</p>`;
   const f=$('flt'); f.oninput=() => { filter=norm(f.value.trim()); const pos=f.selectionStart; drawStarts(); renderList(); const g=$('flt'); g.focus(); g.setSelectionRange(pos,pos); };
   $('osm').onchange=e => { withOsm=e.target.checked; drawOsm(); loadOsm(); };
+  $('imp').onclick=() => $('gpxfile').click();
 }
 function renderDetail(){
   if (view!=='detail' || !current) return;
@@ -525,16 +616,19 @@ function renderDetail(){
     ${st.length?`<div class="stats">${st.map(x => `<div><b>${esc(x[0])}</b><span>${x[1]}</span></div>`).join('')}</div>`:''}
     ${s?profileHtml():c.loading?'<p class="empty">Chargement du tracé et du profil…</p>':''}
     ${c.error?`<p class="empty">${esc(c.error)}</p>`:''}
-    ${c.gpx?`<a class="btn" href="${esc(c.gpx)}" target="_blank" rel="noopener" download>Télécharger le GPX officiel</a>`:c.total?`<button class="btn" id="dl" ${c.loading?'disabled':''}>${c.loading?'Préparation du GPX…':'Télécharger le GPX'}</button>`:''}
+    ${c.raw?`<button class="btn" id="dlraw">Télécharger le GPX</button>`:c.gpx?`<a class="btn" href="${esc(c.gpx)}" target="_blank" rel="noopener" download>Télécharger le GPX officiel</a>`:c.total?`<button class="btn" id="dl" ${c.loading?'disabled':''}>${c.loading?'Préparation du GPX…':'Télécharger le GPX'}</button>`:''}
     ${c.total?`<button class="btn alt" id="sheetbtn" ${c.loading?'disabled':''}>Fiche pour le groupe (PDF)</button>`:''}
     ${c.text?`<h3>Description</h3><div class="desc">${esc(c.text)}</div>`:''}
     ${c.steps?`<h3>Itinéraire</h3><div class="desc">${esc(c.steps)}</div>`:''}
     ${c.advice?`<h3>Recommandations</h3><div class="desc">${esc(c.advice)}</div>`:''}
     ${info.length?`<h3>Infos pratiques</h3><dl>${info.map(i => `<dt>${esc(i[0])}</dt><dd>${esc(i[1])}</dd>`).join('')}</dl>`:''}
+    ${c.kind==='mine'&&c.h.src==='mine'?`<button class="btn ghost" id="rm">Retirer ce GPX de la carte</button>`:''}
     <div class="links">${(c.links||[]).map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener">${esc(l[0])}</a>`).join('')}</div>
     <p class="note">${esc(c.credit||'')} ${c.src?`Profil : ${esc(c.src)}.`:''}</p>`;
   $('bk').onclick=() => { view='list'; current=null; hl.clearLayers(); renderList(); };
   if ($('dl')) $('dl').onclick=download;
+  if ($('dlraw')) $('dlraw').onclick=() => { const url=URL.createObjectURL(new Blob([c.raw],{type:'application/gpx+xml'})); const a=document.createElement('a'); a.href=url; a.download=c.file||'trace.gpx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url),2000); };
+  if ($('rm')) $('rm').onclick=e => { const b=e.currentTarget; if (b.dataset.sure) return removeMine(c.h); b.dataset.sure='1'; b.textContent='Confirmer : retirer ce GPX'; setTimeout(() => { if (b.isConnected){ delete b.dataset.sure; b.textContent='Retirer ce GPX de la carte'; } },4000); };
   if ($('sheetbtn')) $('sheetbtn').onclick=openSheet;
   profRO.disconnect(); if ($('prof')){ profRO.observe($('prof')); drawProfile(); }
 }
